@@ -38,7 +38,7 @@ window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']] } };
 	#query th { font-weight: 500; color: #555; border-bottom: 1px solid #ddd; }
 	.bar { height: 1.1em; min-width: 1px; border-radius: 2px; }
 	.hard { font-weight: 600; margin-top: 4px; }
-	#plot { width: 100%; aspect-ratio: 1; display: block; border: 1px solid #ddd; touch-action: pan-y; }
+	#plot { width: 100%; aspect-ratio: 1; display: block; border: 1px solid #ddd; touch-action: none; cursor: grab; }
 	#stats { border-collapse: collapse; width: 100%; font-size: 0.8em; margin-top: 6px; }
 	#stats td, #stats th { padding: 2px 4px; text-align: left; vertical-align: middle; }
 	#stats th { font-weight: 500; color: #555; border-bottom: 1px solid #ddd; }
@@ -100,8 +100,8 @@ window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']] } };
 	<h2>1.–3. Gaussians in feature space</h2>
 	<canvas id="plot"></canvas>
 	<div class="row small">
-		<label><input type="checkbox" id="zoom" checked> Zoom to data</label>
-		<span>Ellipses: 1σ, 2σ, 3σ; background: decision regions</span>
+		<label><input type="checkbox" id="zoom" checked> Auto zoom to data</label>
+		<span>Wheel/pinch: zoom, drag: pan, double-click: auto zoom. Ellipses: 1σ, 2σ, 3σ; background: decision regions</span>
 	</div>
 	<table id="stats"></table>
 
@@ -345,7 +345,7 @@ document.querySelectorAll('input[name=tool]').forEach(el => el.onchange = () => 
 document.querySelectorAll('input[name=mode]').forEach(el => el.onchange = () => { mode = el.value; ovDirty = true; });
 $('opacity').oninput = e => { opacity = +e.target.value; };
 $('brush').oninput = e => { brushPct = +e.target.value; };
-$('zoom').onchange = () => { plotDirty = true; };
+$('zoom').onchange = e => { autoView = e.target.checked; plotDirty = true; };
 document.addEventListener('keydown', e => {
 	if (e.target.tagName === 'INPUT' && e.target.type !== 'radio' && e.target.type !== 'checkbox' && e.target.type !== 'range') return;
 	if (e.key >= '1' && e.key <= String(K)) selectClass(+e.key - 1);
@@ -443,10 +443,10 @@ function updateQuery() {
 }
 
 // ---------- feature space plot ----------
-let pv = {r0: 0, g0: 0, span: 1};
+let pv = {r0: 0, g0: 0, span: 1}, autoView = true, plotRaf = 0;
+const PM = {l: 38, b: 30, t: 8, r: 8};
 
 function plotView() {
-	if (!$('zoom').checked) return {r0: 0, g0: 0, span: 1};
 	let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
 	const take = (r, g) => { lo = [Math.min(lo[0], r), Math.min(lo[1], g)]; hi = [Math.max(hi[0], r), Math.max(hi[1], g)]; };
 	for (const c of classes) {
@@ -491,8 +491,8 @@ function drawPlot(recompute) {
 	const dpr = window.devicePixelRatio || 1, Wc = plot.clientWidth;
 	if (!Wc) return;
 	if (plot.width !== Math.round(Wc * dpr)) { plot.width = plot.height = Math.round(Wc * dpr); recompute = true; }
-	if (recompute) { pv = plotView(); computeBackground(); }
-	const ctx = plctx, m = {l: 38, b: 30, t: 8, r: 8}, w = Wc - m.l - m.r, h = Wc - m.t - m.b;
+	if (recompute) { if (autoView) pv = plotView(); computeBackground(); }
+	const ctx = plctx, m = PM, w = Wc - m.l - m.r, h = Wc - m.t - m.b;
 	ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 	ctx.clearRect(0, 0, Wc, Wc);
 	ctx.imageSmoothingEnabled = false;
@@ -559,6 +559,61 @@ function updateStats() {
 }
 
 new ResizeObserver(() => drawPlot(true)).observe(plot);
+
+// zoom (wheel, pinch) and pan (drag) in the feature space plot; double-click returns to auto zoom
+const schedulePlot = () => {
+	if (!plotRaf) plotRaf = requestAnimationFrame(() => { plotRaf = 0; drawPlot(true); });
+};
+function plotPoint(x, y) {
+	const rect = plot.getBoundingClientRect(), Wc = plot.clientWidth;
+	const w = Wc - PM.l - PM.r, h = Wc - PM.t - PM.b;
+	const px = x - rect.left - PM.l, py = y - rect.top - PM.t;
+	return {r: pv.r0 + px / w * pv.span, g: pv.g0 + (1 - py / h) * pv.span, w, h};
+}
+function setManual() { autoView = false; $('zoom').checked = false; }
+function zoomAt(r, g, f) {
+	const span = pv.span * f;
+	if (span < 1e-4 || span > 3) return;
+	pv = {r0: r - (r - pv.r0) * f, g0: g - (g - pv.g0) * f, span};
+}
+plot.addEventListener('wheel', e => {
+	e.preventDefault();
+	setManual();
+	const p = plotPoint(e.clientX, e.clientY);
+	zoomAt(p.r, p.g, Math.exp(e.deltaY * (e.deltaMode ? 0.05 : 0.0015)));
+	schedulePlot();
+}, {passive: false});
+const touches = new Map();
+const pinch = () => {
+	const [a, b] = [...touches.values()];
+	return {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y)};
+};
+plot.addEventListener('pointerdown', e => {
+	plot.setPointerCapture(e.pointerId);
+	touches.set(e.pointerId, {x: e.clientX, y: e.clientY});
+});
+plot.addEventListener('pointermove', e => {
+	const old = touches.get(e.pointerId);
+	if (!old) return;
+	const before = touches.size === 2 ? pinch() : null;
+	touches.set(e.pointerId, {x: e.clientX, y: e.clientY});
+	setManual();
+	const {w, h} = plotPoint(0, 0);
+	if (before) {
+		const now = pinch(), p = plotPoint(before.x, before.y);
+		if (now.d > 0) zoomAt(p.r, p.g, before.d / now.d);
+		pv.r0 -= (now.x - before.x) / w * pv.span;
+		pv.g0 += (now.y - before.y) / h * pv.span;
+	} else if (touches.size === 1) {
+		pv.r0 -= (e.clientX - old.x) / w * pv.span;
+		pv.g0 += (e.clientY - old.y) / h * pv.span;
+	}
+	schedulePlot();
+});
+const endPlotPointer = e => touches.delete(e.pointerId);
+plot.addEventListener('pointerup', endPlotPointer);
+plot.addEventListener('pointercancel', endPlotPointer);
+plot.addEventListener('dblclick', () => { autoView = true; $('zoom').checked = true; schedulePlot(); });
 
 // ---------- main loop ----------
 function drawView(now) {
