@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Webcam Segmentation with Gaussians</title>
+<script>
+window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']] } };
+</script>
+<script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js"></script>
+<style>
+	html, body { margin: 0; padding: 0; height: 100%; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+	body { display: flex; flex-direction: row; }
+	#sidebar { flex: 0 0 30%; min-width: 300px; max-width: 460px; box-sizing: border-box; padding: 12px 16px;
+		overflow-y: auto; overflow-x: hidden; height: 100vh; height: 100dvh; border-right: 1px solid #ddd; font-size: 0.95em; }
+	#sidebar h1 { font-size: 1.3em; margin: 0 0 8px 0; }
+	#sidebar h2 { font-size: 1em; margin: 14px 0 6px 0; }
+	#main { flex: 1 1 auto; height: 100vh; height: 100dvh; min-width: 0; box-sizing: border-box; padding: 4px;
+		position: relative; background: #222; }
+	#view { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; cursor: crosshair; }
+	#hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #ddd;
+		text-align: center; padding: 20px; pointer-events: none; }
+	button, .file { font: inherit; padding: 4px 10px; border: 1px solid #bbb; border-radius: 4px; background: #f6f6f6;
+		cursor: pointer; }
+	button:hover, .file:hover { background: #eaeaea; }
+	.file input { display: none; }
+	.row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+	.cls { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+	.cls .pick { flex: 1 1 auto; text-align: left; border-width: 2px; }
+	.cls.active .pick { border-color: #333; background: #fff; font-weight: 600; }
+	.cls .n { min-width: 70px; font-size: 0.85em; color: #555; }
+	.sw { display: inline-block; width: 0.9em; height: 0.9em; border-radius: 2px; vertical-align: -0.1em;
+		border: 1px solid rgba(0,0,0,0.3); }
+	#status { color: #b00; font-size: 0.9em; }
+	#query { font-size: 0.9em; }
+	#query table { border-collapse: collapse; width: 100%; margin: 4px 0; }
+	#query td, #query th { padding: 2px 4px; text-align: left; white-space: nowrap; }
+	#query th { font-weight: 500; color: #555; border-bottom: 1px solid #ddd; }
+	.bar { height: 1.1em; min-width: 1px; border-radius: 2px; }
+	.hard { font-weight: 600; margin-top: 4px; }
+	#plot { width: 100%; aspect-ratio: 1; display: block; border: 1px solid #ddd; touch-action: pan-y; }
+	#stats { border-collapse: collapse; width: 100%; font-size: 0.8em; margin-top: 6px; }
+	#stats td, #stats th { padding: 2px 4px; text-align: left; vertical-align: middle; }
+	#stats th { font-weight: 500; color: #555; border-bottom: 1px solid #ddd; }
+	.mat { display: inline-grid; grid-template-columns: auto auto; column-gap: 6px; border-left: 1px solid #555;
+		border-right: 1px solid #555; padding: 0 3px; font-variant-numeric: tabular-nums; }
+	details { margin-top: 16px; border-top: 1px solid #ddd; padding-top: 8px; }
+	summary { cursor: pointer; font-weight: 600; color: #0d6efd; }
+	.info { font-size: 0.9em; line-height: 1.4; overflow-x: auto; }
+	.small { font-size: 0.85em; color: #555; }
+	@media (max-width: 800px) {
+		body { flex-direction: column; }
+		#sidebar { flex: none; max-width: none; width: 100%; height: auto; border-right: none; border-bottom: 1px solid #ddd; }
+		#main { height: 75vh; flex: none; order: -1; }
+	}
+	@media (orientation: landscape) and (max-height: 600px) {
+		body { flex-direction: row; }
+		#sidebar { flex: 0 0 38%; min-width: 0; max-width: 380px; width: auto; height: 100vh; height: 100dvh;
+			padding: 4px 8px; border-right: 1px solid #ddd; border-bottom: none; font-size: 0.8em; }
+		#sidebar h1 { font-size: 1em; margin: 0 0 2px 0; }
+		#main { flex: 1 1 auto; order: 0; min-height: 0; height: 100vh; height: 100dvh; padding: 2px; }
+	}
+</style>
+</head>
+<body>
+<div id="sidebar">
+	<h1>Webcam Segmentation with Gaussians</h1>
+	<div class="row">
+		<button id="btnCam">Start camera</button>
+		<button id="btnFlip" title="Switch between front and back camera">Switch camera</button>
+		<label class="file">Open image…<input type="file" id="file" accept="image/*"></label>
+	</div>
+	<div class="row">
+		<label><input type="checkbox" id="mirror" checked> Mirror</label>
+		<label><input type="checkbox" id="freeze"> Freeze frame <span class="small">(F)</span></label>
+	</div>
+	<div id="status"></div>
+
+	<h2>0. Training data</h2>
+	<div class="small">Select a class and paint over image regions belonging to it (keys 1–3).</div>
+	<div id="classes"></div>
+	<div class="row">
+		<label><input type="radio" name="tool" value="paint" checked> Paint</label>
+		<label><input type="radio" name="tool" value="query"> Query point <span class="small">(Q)</span></label>
+		<button id="clearAll">Clear all</button>
+	</div>
+	<div class="row"><label>Brush <input type="range" id="brush" min="0.5" max="10" step="0.5" value="3"></label></div>
+
+	<h2>Display</h2>
+	<div class="row">
+		<label><input type="radio" name="mode" value="hard" checked> Hard</label>
+		<label><input type="radio" name="mode" value="soft"> Soft</label>
+		<label><input type="radio" name="mode" value="camera"> Camera only</label>
+	</div>
+	<div class="row"><label>Opacity <input type="range" id="opacity" min="0" max="1" step="0.05" value="0.55"></label></div>
+
+	<h2>4. Evaluation at query point $\underline{x}_q$</h2>
+	<div id="query" class="small">Choose "Query point" and tap the image.</div>
+
+	<h2>1.–3. Gaussians in feature space</h2>
+	<canvas id="plot"></canvas>
+	<div class="row small">
+		<label><input type="checkbox" id="zoom" checked> Zoom to data</label>
+		<span>Ellipses: 1σ, 2σ, 3σ; background: decision regions</span>
+	</div>
+	<table id="stats"></table>
+
+	<details open>
+		<summary>Procedure</summary>
+		<div class="info">
+			<p>Each pixel is described by its chromaticity
+			$\underline{x} = \begin{bmatrix} r \\ g \end{bmatrix}$ with $r = \frac{R}{R+G+B}$,
+			$g = \frac{G}{R+G+B}$. It ignores brightness, so shading changes the features only little.</p>
+			<ol start="0">
+				<li>Collect training data points $\underline{x}_{k,1}, \dots, \underline{x}_{k,n_k}$ for each class $k$
+				by painting (very dark pixels with $R+G+B &lt; 30$ are skipped).</li>
+				<li>Compute the empirical means $\hat{\underline{\mu}}_k = \frac{1}{n_k} \sum_{i=1}^{n_k} \underline{x}_{k,i}$.</li>
+				<li>Compute the empirical covariances
+				$\hat{\mathbf{C}}_k = \frac{1}{n_k - 1} \sum_{i=1}^{n_k} (\underline{x}_{k,i} - \hat{\underline{\mu}}_k)(\underline{x}_{k,i} - \hat{\underline{\mu}}_k)^\top$.</li>
+				<li>The resulting Gaussians $f_k(\underline{x}) = \mathcal{N}(\underline{x}; \hat{\underline{\mu}}_k, \hat{\mathbf{C}}_k)$
+				are a continuous representation of the data density.</li>
+				<li>Evaluate them at the query point $\underline{x}_q$:
+				$$\underline{v} = \begin{bmatrix} f_1(\underline{x}_q) \\ f_2(\underline{x}_q) \\ f_3(\underline{x}_q) \end{bmatrix}
+				\xrightarrow{\text{norm}} \underbrace{\frac{\underline{v}}{\sum_k v_k}}_{\text{soft classification}}$$
+				$$\longrightarrow \underbrace{\boxed{\underline{x}_q \to \text{class } \arg\max_k v_k}}_{\text{hard classification}}$$</li>
+			</ol>
+			<p>Every pixel of the live image is classified this way. "Soft" mixes the class colors with the
+			normalized weights, "Hard" shows the winning class. A small regularization $10^{-6}\,\mathbf{I}$
+			is added to each covariance; at least 3 points are needed per class. All processing happens in
+			your browser; no image data is uploaded.</p>
+		</div>
+	</details>
+</div>
+<div id="main">
+	<canvas id="view" width="640" height="480"></canvas>
+	<div id="hint">Start the camera or open an image file.</div>
+</div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const K = 3, CAP = 2000, EPS = 1e-6, DARK = 30;
+const COLORS = [[228, 26, 28], [77, 175, 74], [55, 126, 184]];
+const rgb = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+const classes = Array.from({length: K}, () => ({n: 0, s: [0, 0, 0, 0, 0], pts: [], model: null}));
+let cur = 0, tool = 'paint', mode = 'hard', opacity = 0.55, brushPct = 3;
+let source = null, stream = null, facing = 'user', frozen = false, mirror = true, needGrab = false;
+let frame = null, ovData = null, ovDirty = true, modelDirty = false, plotDirty = true, lastPlot = 0;
+let query = null, xq = null, cursor = null, painting = false, lastQuery = 0;
+const trail = [];
+
+const video = document.createElement('video');
+video.playsInline = true; video.muted = true;
+const full = document.createElement('canvas'), fctx = full.getContext('2d');
+const proc = document.createElement('canvas'), pctx = proc.getContext('2d', {willReadFrequently: true});
+const ov = document.createElement('canvas'), octx = ov.getContext('2d');
+const view = $('view'), vctx = view.getContext('2d');
+const plot = $('plot'), plctx = plot.getContext('2d');
+const bg = document.createElement('canvas'), bgctx = bg.getContext('2d');
+
+// ---------- features and model ----------
+function chroma(R, G, B) {
+	const s = R + G + B;
+	return s > 0 ? [R / s, G / s] : [1 / 3, 1 / 3];
+}
+
+function addSample(k, r, g) {
+	const c = classes[k], s = c.s;
+	c.n++;
+	s[0] += r; s[1] += g; s[2] += r * r; s[3] += r * g; s[4] += g * g;
+	// reservoir sample of the training points (only for plotting)
+	if (c.pts.length < CAP) c.pts.push([r, g]);
+	else { const j = Math.floor(Math.random() * c.n); if (j < CAP) c.pts[j] = [r, g]; }
+}
+
+function updateModels() {
+	for (const c of classes) {
+		c.model = null;
+		const n = c.n, s = c.s;
+		if (n < 3) continue;
+		const mr = s[0] / n, mg = s[1] / n;
+		const a = Math.max(0, (s[2] - n * mr * mr) / (n - 1)) + EPS;
+		const b = (s[3] - n * mr * mg) / (n - 1);
+		const d = Math.max(0, (s[4] - n * mg * mg) / (n - 1)) + EPS;
+		const det = a * d - b * b;
+		if (!(det > 0)) continue;
+		c.model = {mr, mg, a, b, d, ia: d / det, ib: -b / det, id: a / det,
+			logn: -Math.log(2 * Math.PI) - 0.5 * Math.log(det)};
+	}
+}
+
+const active = () => classes.map((c, k) => c.model ? k : -1).filter(k => k >= 0);
+
+// log f_k(x) for all trained classes
+function logDensities(r, g) {
+	return classes.map(c => {
+		const m = c.model;
+		if (!m) return null;
+		const dr = r - m.mr, dg = g - m.mg;
+		return m.logn - 0.5 * (m.ia * dr * dr + 2 * m.ib * dr * dg + m.id * dg * dg);
+	});
+}
+
+function classify() {
+	const act = active(), d = frame.data, o = ovData.data;
+	const L = new Float64Array(K), W = new Float64Array(K);
+	const ms = classes.map(c => c.model);
+	for (let i = 0; i < d.length; i += 4) {
+		if (!act.length || mode === 'camera') { o[i + 3] = 0; continue; }
+		const R = d[i], G = d[i + 1], B = d[i + 2], s = R + G + B;
+		const r = s > 0 ? R / s : 1 / 3, g = s > 0 ? G / s : 1 / 3;
+		let best = act[0], lmax = -Infinity;
+		for (const k of act) {
+			const m = ms[k], dr = r - m.mr, dg = g - m.mg;
+			const l = m.logn - 0.5 * (m.ia * dr * dr + 2 * m.ib * dr * dg + m.id * dg * dg);
+			L[k] = l;
+			if (l > lmax) { lmax = l; best = k; }
+		}
+		if (mode === 'hard') {
+			const c = COLORS[best];
+			o[i] = c[0]; o[i + 1] = c[1]; o[i + 2] = c[2];
+		} else {
+			// normalize in the log domain to avoid underflow
+			let z = 0;
+			for (const k of act) { W[k] = Math.exp(L[k] - lmax); z += W[k]; }
+			let cr = 0, cg = 0, cb = 0;
+			for (const k of act) { const w = W[k] / z; cr += w * COLORS[k][0]; cg += w * COLORS[k][1]; cb += w * COLORS[k][2]; }
+			o[i] = cr; o[i + 1] = cg; o[i + 2] = cb;
+		}
+		o[i + 3] = 255;
+	}
+	octx.putImageData(ovData, 0, 0);
+}
+
+// ---------- image sources ----------
+function setStatus(t) { $('status').textContent = t; }
+
+function setSize(w, h) {
+	const s = Math.min(1, 960 / Math.max(w, h)), ps = 320 / Math.max(w, h);
+	full.width = view.width = Math.round(w * s); full.height = view.height = Math.round(h * s);
+	proc.width = ov.width = Math.max(1, Math.round(w * ps)); proc.height = ov.height = Math.max(1, Math.round(h * ps));
+	ovData = octx.createImageData(ov.width, ov.height);
+}
+
+function grab() {
+	const w = source === video ? video.videoWidth : source.naturalWidth || source.width;
+	const h = source === video ? video.videoHeight : source.naturalHeight || source.height;
+	if (!w || !h) return false;
+	if (Math.round(w * Math.min(1, 960 / Math.max(w, h))) !== full.width || !ovData) setSize(w, h);
+	fctx.save();
+	if (mirror && source === video) { fctx.translate(full.width, 0); fctx.scale(-1, 1); }
+	fctx.drawImage(source, 0, 0, full.width, full.height);
+	fctx.restore();
+	pctx.drawImage(full, 0, 0, proc.width, proc.height);
+	frame = pctx.getImageData(0, 0, proc.width, proc.height);
+	return true;
+}
+
+function stopCamera() {
+	if (stream) stream.getTracks().forEach(t => t.stop());
+	stream = null;
+}
+
+async function startCamera() {
+	if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+		setStatus('Camera access needs a secure context (https:// or localhost) and a supporting browser.');
+		return;
+	}
+	stopCamera();
+	try {
+		stream = await navigator.mediaDevices.getUserMedia({audio: false,
+			video: {facingMode: facing, width: {ideal: 640}, height: {ideal: 480}}});
+		video.srcObject = stream;
+		await video.play();
+		source = video;
+		frozen = false; $('freeze').checked = false;
+		$('btnCam').textContent = 'Stop camera';
+		$('hint').style.display = 'none';
+		setStatus('');
+	} catch (e) {
+		setStatus('Could not start the camera: ' + e.message);
+	}
+}
+
+$('btnCam').onclick = () => {
+	if (stream) { stopCamera(); $('btnCam').textContent = 'Start camera'; frozen = true; $('freeze').checked = true; }
+	else startCamera();
+};
+$('btnFlip').onclick = () => {
+	facing = facing === 'user' ? 'environment' : 'user';
+	mirror = facing === 'user'; $('mirror').checked = mirror;
+	if (stream) startCamera();
+};
+$('file').onchange = e => {
+	const f = e.target.files[0];
+	if (!f) return;
+	const img = new Image();
+	img.onload = () => {
+		stopCamera(); $('btnCam').textContent = 'Start camera';
+		source = img; needGrab = true;
+		frozen = false; $('freeze').checked = false;
+		$('hint').style.display = 'none';
+		setStatus('');
+		URL.revokeObjectURL(img.src);
+	};
+	img.onerror = () => setStatus('Could not load the image.');
+	img.src = URL.createObjectURL(f);
+};
+$('mirror').onchange = e => { mirror = e.target.checked; needGrab = true; };
+$('freeze').onchange = e => { frozen = e.target.checked; needGrab = !frozen; };
+
+// ---------- UI ----------
+function buildClassUI() {
+	const box = $('classes');
+	box.innerHTML = '';
+	classes.forEach((c, k) => {
+		const div = document.createElement('div');
+		div.className = 'cls' + (k === cur ? ' active' : '');
+		div.innerHTML = `<button class="pick" style="border-color:${rgb(COLORS[k])}"><span class="sw" style="background:${rgb(COLORS[k])}"></span> Class ${k + 1}</button>`
+			+ `<span class="n">n = ${c.n}</span><button class="clear">Clear</button>`;
+		div.querySelector('.pick').onclick = () => selectClass(k);
+		div.querySelector('.clear').onclick = () => clearClass(k);
+		box.appendChild(div);
+	});
+}
+function updateCounts() {
+	document.querySelectorAll('#classes .n').forEach((el, k) => el.textContent = `n = ${classes[k].n}`);
+}
+function selectClass(k) {
+	cur = k;
+	setTool('paint');
+	document.querySelectorAll('#classes .cls').forEach((el, j) => el.classList.toggle('active', j === k));
+}
+function clearClass(k) {
+	classes[k] = {n: 0, s: [0, 0, 0, 0, 0], pts: [], model: null};
+	modelDirty = true;
+	updateCounts();
+}
+function setTool(t) {
+	tool = t;
+	document.querySelector(`input[name=tool][value=${t}]`).checked = true;
+}
+$('clearAll').onclick = () => { for (let k = 0; k < K; k++) clearClass(k); };
+document.querySelectorAll('input[name=tool]').forEach(el => el.onchange = () => setTool(el.value));
+document.querySelectorAll('input[name=mode]').forEach(el => el.onchange = () => { mode = el.value; ovDirty = true; });
+$('opacity').oninput = e => { opacity = +e.target.value; };
+$('brush').oninput = e => { brushPct = +e.target.value; };
+$('zoom').onchange = () => { plotDirty = true; };
+document.addEventListener('keydown', e => {
+	if (e.target.tagName === 'INPUT' && e.target.type !== 'radio' && e.target.type !== 'checkbox' && e.target.type !== 'range') return;
+	if (e.key >= '1' && e.key <= String(K)) selectClass(+e.key - 1);
+	else if (e.key === 'f' || e.key === 'F') { $('freeze').checked = !frozen; $('freeze').onchange({target: $('freeze')}); }
+	else if (e.key === 'q' || e.key === 'Q') setTool(tool === 'query' ? 'paint' : 'query');
+});
+
+// ---------- pointer on the image ----------
+function toImage(e) {
+	const rect = view.getBoundingClientRect();
+	const sc = Math.min(rect.width / view.width, rect.height / view.height);
+	const ox = (rect.width - view.width * sc) / 2, oy = (rect.height - view.height * sc) / 2;
+	const u = (e.clientX - rect.left - ox) / (view.width * sc), v = (e.clientY - rect.top - oy) / (view.height * sc);
+	return u >= 0 && u <= 1 && v >= 0 && v <= 1 ? [u, v] : null;
+}
+
+function paintAt(u, v) {
+	if (!frame) return;
+	const W = proc.width, H = proc.height, d = frame.data;
+	const cx = u * W, cy = v * H, rad = Math.max(1, brushPct / 100 * W);
+	for (let y = Math.max(0, Math.floor(cy - rad)); y <= Math.min(H - 1, Math.ceil(cy + rad)); y++) {
+		for (let x = Math.max(0, Math.floor(cx - rad)); x <= Math.min(W - 1, Math.ceil(cx + rad)); x++) {
+			if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 > rad * rad) continue;
+			const i = 4 * (y * W + x), R = d[i], G = d[i + 1], B = d[i + 2];
+			if (R + G + B < DARK) continue;
+			const [r, g] = chroma(R, G, B);
+			addSample(cur, r, g);
+		}
+	}
+	trail.push({u, v, k: cur, t: performance.now()});
+	modelDirty = true;
+}
+
+view.addEventListener('pointerdown', e => {
+	const p = toImage(e);
+	if (!p || !frame) return;
+	view.setPointerCapture(e.pointerId);
+	if (tool === 'paint') { painting = true; paintAt(...p); }
+	else query = p;
+	e.preventDefault();
+});
+view.addEventListener('pointermove', e => {
+	const p = toImage(e);
+	cursor = e.pointerType === 'mouse' || painting ? p : null;
+	if (!p) return;
+	if (painting) paintAt(...p);
+	else if (tool === 'query' && e.buttons) query = p;
+});
+const endPaint = () => { painting = false; };
+view.addEventListener('pointerup', endPaint);
+view.addEventListener('pointercancel', endPaint);
+view.addEventListener('pointerleave', () => { cursor = null; });
+
+// ---------- query panel ----------
+function fmtDensity(l) {
+	if (l === null) return '<span class="small">no data</span>';
+	const e10 = l / Math.LN10;
+	if (e10 > -3 && e10 < 5) return Math.exp(l).toPrecision(3);
+	const e = Math.floor(e10);
+	return `${(10 ** (e10 - e)).toFixed(2)}·10<sup>${e}</sup>`;
+}
+
+function updateQuery() {
+	const el = $('query');
+	if (!query || !frame) { xq = null; return; }
+	const W = proc.width, H = proc.height, d = frame.data;
+	const x0 = Math.min(W - 1, Math.floor(query[0] * W)), y0 = Math.min(H - 1, Math.floor(query[1] * H));
+	let R = 0, G = 0, B = 0, n = 0;
+	for (let y = Math.max(0, y0 - 1); y <= Math.min(H - 1, y0 + 1); y++)
+		for (let x = Math.max(0, x0 - 1); x <= Math.min(W - 1, x0 + 1); x++) {
+			const i = 4 * (y * W + x); R += d[i]; G += d[i + 1]; B += d[i + 2]; n++;
+		}
+	R /= n; G /= n; B /= n;
+	xq = chroma(R, G, B);
+	const L = logDensities(...xq), act = active();
+	let html = `<div><u>x</u><sub>q</sub> = [${xq[0].toFixed(3)}, ${xq[1].toFixed(3)}]<sup>T</sup>
+		<span class="sw" style="background:rgb(${R | 0},${G | 0},${B | 0})"></span> (r, g of the 3×3 pixel neighborhood)</div>`;
+	if (!act.length) {
+		html += '<div>Paint training data (at least 3 points) for at least one class.</div>';
+	} else {
+		const lmax = Math.max(...act.map(k => L[k]));
+		const w = L.map(l => l === null ? 0 : Math.exp(l - lmax)), z = w.reduce((a, b) => a + b, 0);
+		const best = act.reduce((a, k) => L[k] > L[a] ? k : a, act[0]);
+		html += '<table><tr><th></th><th>v<sub>k</sub> = f<sub>k</sub>(x<sub>q</sub>)</th><th>soft</th></tr>';
+		classes.forEach((c, k) => {
+			const p = 100 * w[k] / z;
+			html += `<tr><td><span class="sw" style="background:${rgb(COLORS[k])}"></span> ${k + 1}</td>
+				<td>${fmtDensity(L[k])}</td>
+				<td style="width:45%"><div class="bar" style="width:${p}%;background:${rgb(COLORS[k], 0.7)}"></div>${p.toFixed(1)} %</td></tr>`;
+		});
+		html += `</table><div class="hard">Hard classification: x<sub>q</sub> → class ${best + 1}
+			<span class="sw" style="background:${rgb(COLORS[best])}"></span></div>`;
+	}
+	el.innerHTML = html;
+}
+
+// ---------- feature space plot ----------
+let pv = {r0: 0, g0: 0, span: 1};
+
+function plotView() {
+	if (!$('zoom').checked) return {r0: 0, g0: 0, span: 1};
+	let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+	const take = (r, g) => { lo = [Math.min(lo[0], r), Math.min(lo[1], g)]; hi = [Math.max(hi[0], r), Math.max(hi[1], g)]; };
+	for (const c of classes) {
+		for (const p of c.pts) take(p[0], p[1]);
+		if (c.model) {
+			const m = c.model, sr = 3 * Math.sqrt(m.a), sg = 3 * Math.sqrt(m.d);
+			take(m.mr - sr, m.mg - sg); take(m.mr + sr, m.mg + sg);
+		}
+	}
+	if (xq) take(xq[0], xq[1]);
+	if (!(hi[0] > lo[0] || hi[1] > lo[1])) return {r0: 0, g0: 0, span: 1};
+	const span = Math.min(1.2, Math.max(0.02, 1.15 * Math.max(hi[0] - lo[0], hi[1] - lo[1])));
+	return {r0: (lo[0] + hi[0] - span) / 2, g0: (lo[1] + hi[1] - span) / 2, span};
+}
+
+function niceStep(x) {
+	const e = 10 ** Math.floor(Math.log10(x)), f = x / e;
+	return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * e;
+}
+
+function computeBackground() {
+	const G = 150, img = bgctx.createImageData(G, G), o = img.data, act = active();
+	bg.width = bg.height = G;
+	for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+		const r = pv.r0 + (i + 0.5) / G * pv.span, g = pv.g0 + (1 - (j + 0.5) / G) * pv.span, b = 1 - r - g;
+		const q = 4 * (j * G + i);
+		if (r < 0 || g < 0 || b < 0) { o[q] = o[q + 1] = o[q + 2] = 225; o[q + 3] = 255; continue; }
+		// chromaticity color, lightened
+		const mx = Math.max(r, g, b);
+		let c = [r / mx * 255, g / mx * 255, b / mx * 255].map(v => 0.45 * v + 0.55 * 255);
+		if (act.length) {
+			const L = logDensities(r, g);
+			const best = act.reduce((a, k) => L[k] > L[a] ? k : a, act[0]);
+			c = c.map((v, t) => 0.55 * v + 0.45 * COLORS[best][t]);
+		}
+		o[q] = c[0]; o[q + 1] = c[1]; o[q + 2] = c[2]; o[q + 3] = 255;
+	}
+	bgctx.putImageData(img, 0, 0);
+}
+
+function drawPlot(recompute) {
+	const dpr = window.devicePixelRatio || 1, Wc = plot.clientWidth;
+	if (!Wc) return;
+	if (plot.width !== Math.round(Wc * dpr)) { plot.width = plot.height = Math.round(Wc * dpr); recompute = true; }
+	if (recompute) { pv = plotView(); computeBackground(); }
+	const ctx = plctx, m = {l: 38, b: 30, t: 8, r: 8}, w = Wc - m.l - m.r, h = Wc - m.t - m.b;
+	ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+	ctx.clearRect(0, 0, Wc, Wc);
+	ctx.imageSmoothingEnabled = false;
+	ctx.drawImage(bg, m.l, m.t, w, h);
+	const X = r => m.l + (r - pv.r0) / pv.span * w, Y = g => m.t + h - (g - pv.g0) / pv.span * h;
+	ctx.save();
+	ctx.beginPath(); ctx.rect(m.l, m.t, w, h); ctx.clip();
+	classes.forEach((c, k) => {
+		ctx.fillStyle = rgb(COLORS[k], 0.45);
+		for (const p of c.pts) ctx.fillRect(X(p[0]) - 1, Y(p[1]) - 1, 2, 2);
+	});
+	classes.forEach((c, k) => {
+		const md = c.model;
+		if (!md) return;
+		// Cholesky factor of C maps the unit circle to the 1σ ellipse
+		const l11 = Math.sqrt(md.a), l21 = md.b / l11, l22 = Math.sqrt(Math.max(0, md.d - l21 * l21));
+		ctx.strokeStyle = rgb(COLORS[k].map(v => v * 0.6));
+		for (const s of [1, 2, 3]) {
+			ctx.lineWidth = s === 1 ? 2 : 1;
+			ctx.beginPath();
+			for (let i = 0; i <= 64; i++) {
+				const t = 2 * Math.PI * i / 64, u = s * Math.cos(t), v = s * Math.sin(t);
+				const x = X(md.mr + l11 * u), y = Y(md.mg + l21 * u + l22 * v);
+				i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+			}
+			ctx.stroke();
+		}
+		ctx.fillStyle = rgb(COLORS[k]); ctx.strokeStyle = '#000'; ctx.lineWidth = 1;
+		ctx.beginPath(); ctx.arc(X(md.mr), Y(md.mg), 4, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+	});
+	if (xq) {
+		const x = X(xq[0]), y = Y(xq[1]);
+		for (const [col, lw] of [['#fff', 4], ['#000', 2]]) {
+			ctx.strokeStyle = col; ctx.lineWidth = lw;
+			ctx.beginPath(); ctx.moveTo(x - 7, y - 7); ctx.lineTo(x + 7, y + 7); ctx.moveTo(x + 7, y - 7); ctx.lineTo(x - 7, y + 7); ctx.stroke();
+		}
+	}
+	ctx.restore();
+	ctx.strokeStyle = '#888'; ctx.lineWidth = 1; ctx.strokeRect(m.l, m.t, w, h);
+	ctx.fillStyle = '#333'; ctx.font = '11px system-ui, sans-serif';
+	const st = niceStep(pv.span / 4), dec = Math.max(0, -Math.floor(Math.log10(st)));
+	ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+	for (let v = Math.ceil(pv.r0 / st) * st; v <= pv.r0 + pv.span + 1e-12; v += st) {
+		ctx.fillRect(X(v), m.t + h, 1, 4); ctx.fillText(v.toFixed(dec), X(v), m.t + h + 5);
+	}
+	ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+	for (let v = Math.ceil(pv.g0 / st) * st; v <= pv.g0 + pv.span + 1e-12; v += st) {
+		ctx.fillRect(m.l - 4, Y(v), 4, 1); ctx.fillText(v.toFixed(dec), m.l - 6, Y(v));
+	}
+	ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText('r', m.l + w, m.t + h + 28);
+	ctx.save(); ctx.translate(10, m.t + 8); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'right'; ctx.fillText('g', 0, 0); ctx.restore();
+}
+
+function updateStats() {
+	const f = v => v.toExponential(2);
+	let html = '<tr><th></th><th>n</th><th>μ̂ = [r, g]</th><th>Ĉ</th></tr>';
+	classes.forEach((c, k) => {
+		const m = c.model;
+		html += `<tr><td><span class="sw" style="background:${rgb(COLORS[k])}"></span> ${k + 1}</td><td>${c.n}</td>`
+			+ (m ? `<td>[${m.mr.toFixed(3)}, ${m.mg.toFixed(3)}]</td><td><span class="mat"><span>${f(m.a)}</span><span>${f(m.b)}</span><span>${f(m.b)}</span><span>${f(m.d)}</span></span></td>`
+				: '<td colspan="2" class="small">needs ≥ 3 points</td>') + '</tr>';
+	});
+	$('stats').innerHTML = html;
+}
+
+new ResizeObserver(() => drawPlot(true)).observe(plot);
+
+// ---------- main loop ----------
+function drawView(now) {
+	vctx.drawImage(full, 0, 0);
+	if (mode !== 'camera' && active().length && opacity > 0) {
+		vctx.globalAlpha = opacity;
+		vctx.imageSmoothingEnabled = true;
+		vctx.drawImage(ov, 0, 0, view.width, view.height);
+		vctx.globalAlpha = 1;
+	}
+	const W = view.width, H = view.height, lw = Math.max(1, W / 400), rad = brushPct / 100 * W;
+	while (trail.length && now - trail[0].t > 1500) trail.shift();
+	for (const p of trail) {
+		vctx.fillStyle = rgb(COLORS[p.k], 0.35 * (1 - (now - p.t) / 1500));
+		vctx.beginPath(); vctx.arc(p.u * W, p.v * H, rad, 0, 2 * Math.PI); vctx.fill();
+	}
+	if (cursor && tool === 'paint') {
+		for (const [col, w] of [['#000', 3 * lw], [rgb(COLORS[cur]), 1.5 * lw]]) {
+			vctx.strokeStyle = col; vctx.lineWidth = w;
+			vctx.beginPath(); vctx.arc(cursor[0] * W, cursor[1] * H, rad, 0, 2 * Math.PI); vctx.stroke();
+		}
+	}
+	if (query) {
+		const x = query[0] * W, y = query[1] * H, s = 12 * lw;
+		for (const [col, w] of [['#fff', 4 * lw], ['#000', 2 * lw]]) {
+			vctx.strokeStyle = col; vctx.lineWidth = w;
+			vctx.beginPath(); vctx.moveTo(x - s, y); vctx.lineTo(x - s / 3, y); vctx.moveTo(x + s / 3, y); vctx.lineTo(x + s, y);
+			vctx.moveTo(x, y - s); vctx.lineTo(x, y - s / 3); vctx.moveTo(x, y + s / 3); vctx.lineTo(x, y + s); vctx.stroke();
+		}
+	}
+}
+
+function tick(now) {
+	requestAnimationFrame(tick);
+	let fresh = false;
+	if (source && ((source === video && !frozen) || needGrab)) {
+		fresh = grab();
+		if (fresh) needGrab = false;
+	}
+	if (modelDirty) { updateModels(); modelDirty = false; ovDirty = true; plotDirty = true; updateCounts(); }
+	if (frame && (fresh || ovDirty)) { classify(); ovDirty = false; }
+	if (frame) drawView(now);
+	if (now - lastQuery > 150 && query && frame) {
+		lastQuery = now; updateQuery();
+		if (plotDirty) updateStats();
+		drawPlot(plotDirty); plotDirty = false; lastPlot = now;
+	}
+	else if (plotDirty && now - lastPlot > 120) { drawPlot(true); updateStats(); plotDirty = false; lastPlot = now; }
+}
+
+buildClassUI();
+updateStats();
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
