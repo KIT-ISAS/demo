@@ -20,11 +20,13 @@ window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']] } };
 	#view { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; cursor: crosshair; }
 	#hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #ddd;
 		text-align: center; padding: 20px; pointer-events: none; }
+	#fps { position: absolute; right: 8px; bottom: 6px; color: #bbb; font-size: 0.75em; pointer-events: none; }
 	button, .file { font: inherit; padding: 4px 10px; border: 1px solid #bbb; border-radius: 4px; background: #f6f6f6;
 		cursor: pointer; }
 	button:hover, .file:hover { background: #eaeaea; }
 	.file input { display: none; }
-	.row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+	select { font: inherit; }
+	.row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin: 4px 0; }
 	.cls { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
 	.cls .pick { flex: 1 1 auto; text-align: left; border-width: 2px; }
 	.cls.active .pick { border-color: #333; background: #fff; font-weight: 600; }
@@ -32,10 +34,17 @@ window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']] } };
 	.sw { display: inline-block; width: 0.9em; height: 0.9em; border-radius: 2px; vertical-align: -0.1em;
 		border: 1px solid rgba(0,0,0,0.3); }
 	#status { color: #b00; font-size: 0.9em; }
+	#features { font-size: 0.9em; }
+	#features .row { margin: 4px 0; flex-wrap: wrap; gap: 2px 10px; }
+	#features .grp { flex-basis: 100%; color: #555; font-size: 0.92em; }
+	#features label { white-space: nowrap; }
+	ul.feat { padding-left: 1.2em; }
+	ul.feat li { margin: 4px 0; }
 	#query { font-size: 0.9em; }
 	#query table { border-collapse: collapse; width: 100%; margin: 4px 0; }
 	#query td, #query th { padding: 2px 4px; text-align: left; white-space: nowrap; }
 	#query th { font-weight: 500; color: #555; border-bottom: 1px solid #ddd; }
+	.xq { font-variant-numeric: tabular-nums; line-height: 1.5; }
 	.bar { height: 1.1em; min-width: 1px; border-radius: 2px; }
 	.hard { font-weight: 600; margin-top: 4px; }
 	#plot { width: 100%; aspect-ratio: 1; display: block; border: 1px solid #ddd; touch-action: none; cursor: grab; }
@@ -69,6 +78,7 @@ window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']] } };
 		<button id="btnCam">Start camera</button>
 		<button id="btnFlip" title="Switch between front and back camera">Switch camera</button>
 		<label class="file">Open image…<input type="file" id="file" accept="image/*"></label>
+		<button id="btnStd" title="Generate a new random synthetic test scene (works offline)">Random scene</button>
 	</div>
 	<div class="row">
 		<label><input type="checkbox" id="mirror" checked> Mirror</label>
@@ -86,6 +96,13 @@ window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']] } };
 	</div>
 	<div class="row"><label>Brush <input type="range" id="brush" min="0.5" max="10" step="0.5" value="3"></label></div>
 
+	<h2>Features $\underline{x}$ per pixel <span id="dim" class="small"></span></h2>
+	<div id="features"></div>
+	<div class="row small">
+		<label>Processing width <select id="res"><option>160</option><option>240</option><option selected>320</option></select> px</label>
+	</div>
+	<div class="small">Definitions: see Procedure below. Changing the selection refits on the painted pixels.</div>
+
 	<h2>Display</h2>
 	<div class="row">
 		<label><input type="radio" name="mode" value="hard" checked> Hard</label>
@@ -98,19 +115,57 @@ window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']] } };
 	<div id="query" class="small">Choose "Query point" and tap the image.</div>
 
 	<h2>1.–3. Gaussians in feature space</h2>
+	<div class="row small">
+		<label>x-axis <select id="axX"></select></label>
+		<label>y-axis <select id="axY"></select></label>
+	</div>
 	<canvas id="plot"></canvas>
 	<div class="row small">
 		<label><input type="checkbox" id="zoom" checked> Auto zoom to data</label>
-		<span>Wheel/pinch: zoom, drag: pan, double-click: auto zoom. Ellipses: 1σ, 2σ, 3σ; background: decision regions</span>
+		<span>Wheel/pinch: zoom, drag: pan, double-click: auto zoom.</span>
 	</div>
+	<div class="small" id="plotNote"></div>
 	<table id="stats"></table>
 
 	<details open>
 		<summary>Procedure</summary>
 		<div class="info">
-			<p>Each pixel is described by its chromaticity
-			$\underline{x} = \begin{bmatrix} r \\ g \end{bmatrix}$ with $r = \frac{R}{R+G+B}$,
-			$g = \frac{G}{R+G+B}$. It ignores brightness, so shading changes the features only little.</p>
+			<p>Each pixel is described by a feature vector $\underline{x} \in \mathbb{R}^D$, the concatenation
+			of the selected feature groups. $R, G, B \in [0, 1]$ are the (gamma-encoded) color values delivered
+			by the camera, $I = \frac{R+G+B}{3}$ is the brightness.</p>
+			<ul class="feat">
+				<li><b>r, g (chromaticity):</b> $r = \frac{R}{R+G+B}$, $g = \frac{G}{R+G+B}$ (the third component
+				$b = 1 - r - g$ is redundant). Scaling all channels by the same factor (shading, exposure) does
+				not change $r, g$, but a different color of light does.</li>
+				<li><b>RGB:</b> the raw values $R, G, B$.</li>
+				<li><b>HSV:</b> $V = \max(R,G,B)$, saturation $S = \frac{\max - \min}{\max}$, hue angle $H$.
+				Since $H$ is an angle (360° = 0°), it enters as $(S \cos H,\ S \sin H)$; gray pixels, whose
+				hue is undefined, lie at the origin.</li>
+				<li><b>L*a*b*:</b> CIE 1976 L*a*b* (D65 white point), divided by 100: $L^*$ lightness,
+				$a^*$ green–red, $b^*$ blue–yellow; distances are roughly proportional to perceived color
+				differences. A linear map of RGB (e.g. YCbCr) would yield exactly the same Gaussian classifier
+				as RGB; L*a*b* is nonlinear and therefore a different model.</li>
+				<li><b>Neighborhood mean RGB, radius ρ:</b> mean of $R, G, B$ over the $(2\rho+1) \times (2\rho+1)$
+				square centered at the pixel (truncated at the image border). Smooths noise and adds context.</li>
+				<li><b>Texture, radius ρ:</b> standard deviation of $I$ in the same square,
+				$\sqrt{\overline{I^2} - \overline{I}^2}$. Zero on smooth surfaces, large on grainy ones
+				(gravel, foliage, fabric) even if their mean color is identical.</li>
+				<li><b>Edge strength $|\nabla I|$:</b> magnitude of the 3×3 Sobel gradient of $I$, divided by 4,
+				so a sharp step of height $\Delta I$ gives about $\Delta I$. Large on edges and fine texture.</li>
+				<li><b>Orientation:</b> the gradients $(I_x, I_y)$ are averaged as structure tensor
+				$\mathbf{J} = \sum \begin{bmatrix} I_x^2 & I_x I_y \\ I_x I_y & I_y^2 \end{bmatrix}$ over the
+				square of radius 5. The features are $\frac{J_{xx} - J_{yy}}{J_{xx} + J_{yy} + \varepsilon}$ and
+				$\frac{2 J_{xy}}{J_{xx} + J_{yy} + \varepsilon} = \text{coh} \cdot (\cos 2\theta, \sin 2\theta)$, with
+				$\theta$ the dominant gradient direction (doubled, since $\theta$ and $\theta + 180°$ describe the
+				same edge) and coherence $\text{coh} \in [0, 1]$: near 1 for stripes or straight edges, near 0 for
+				flat or isotropic regions.</li>
+				<li><b>Position x, y:</b> pixel coordinates scaled to $[0, 1]$ (left/top = 0). Acts as a prior
+				"where in the image does this class occur".</li>
+			</ul>
+			<p><b>Processing width:</b> before computing features, the image is downscaled to this width
+			(160, 240 or 320 pixels, height proportional); every processed pixel is classified and the result
+			is upscaled for display. Smaller is faster but coarser. Radii ρ are given in pixels at width 320 and
+			scaled with the width, so a feature always covers the same image region.</p>
 			<ol start="0">
 				<li>Collect training data points $\underline{x}_{k,1}, \dots, \underline{x}_{k,n_k}$ for each class $k$
 				by painting (very dark pixels with $R+G+B &lt; 30$ are skipped).</li>
@@ -126,27 +181,59 @@ window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']] } };
 			</ol>
 			<p>Every pixel of the live image is classified this way. "Soft" mixes the class colors with the
 			normalized weights, "Hard" shows the winning class. A small regularization $10^{-6}\,\mathbf{I}$
-			is added to each covariance; at least 3 points are needed per class. All processing happens in
-			your browser; no image data is uploaded.</p>
+			is added to each covariance; a class needs at least $D + 1$ training points. The Gaussians are
+			fitted to a random subset (reservoir sample) of at most 4000 painted pixels per class.</p>
+			<p>The plot shows two of the $D$ features: the training points, the 1σ/2σ/3σ ellipses of the
+			marginal Gaussians and, in the background, the decision regions of these 2D marginals (for
+			$D = 2$ the actual decision regions).</p>
+			<p>All processing happens in your browser; no image data is uploaded.</p>
 		</div>
 	</details>
 </div>
 <div id="main">
 	<canvas id="view" width="640" height="480"></canvas>
-	<div id="hint">Start the camera or open an image file.</div>
+	<div id="hint">Start the camera, open an image file, or generate a random scene.</div>
+	<div id="fps"></div>
 </div>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const K = 3, CAP = 2000, EPS = 1e-6, DARK = 30;
+const K = 3, CAP = 4000, EPS = 1e-6, DARK = 30;
 const COLORS = [[228, 26, 28], [77, 175, 74], [55, 126, 184]];
 const rgb = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 
-const classes = Array.from({length: K}, () => ({n: 0, s: [0, 0, 0, 0, 0], pts: [], model: null}));
-let cur = 0, tool = 'paint', mode = 'hard', opacity = 0.55, brushPct = 3;
+// ---------- feature definitions ----------
+const LEVELS = [2, 5, 10];
+const GROUPS = [
+	{id: 'chroma', row: 'Color', label: 'r, g (chromaticity)', names: ['r', 'g'], on: true},
+	{id: 'rgb', row: 'Color', label: 'RGB', names: ['R', 'G', 'B']},
+	{id: 'hsv', row: 'Color', label: 'HSV', names: ['S·cos H', 'S·sin H', 'V']},
+	{id: 'lab', row: 'Color', label: 'L*a*b*', names: ['L*', 'a*', 'b*']},
+	...LEVELS.map(l => ({id: 'mean' + l, row: 'Neighborhood mean RGB, radius', label: String(l), level: l,
+		names: ['R', 'G', 'B'].map(c => `mean${l} ${c}`)})),
+	...LEVELS.map(l => ({id: 'tex' + l, row: 'Texture (local std. dev.), radius', label: String(l), level: l,
+		names: [`std${l}`]})),
+	{id: 'grad', row: 'Edges and position', label: 'edge strength', names: ['|∇I|']},
+	{id: 'orient', row: 'Edges and position', label: 'orientation', names: ['coh·cos 2θ', 'coh·sin 2θ']},
+	{id: 'pos', row: 'Edges and position', label: 'position x, y', names: ['x pos', 'y pos']},
+];
+let DF = 0;
+for (const g of GROUPS) { g.off = DF; DF += g.names.length; }
+const FNAMES = GROUPS.flatMap(g => g.names);
+const OFF = Object.fromEntries(GROUPS.map(g => [g.id, g.off]));
+let sel = [];
+
+const newClass = () => ({n: 0, pts: [], model: null});
+const classes = Array.from({length: K}, newClass);
+let cur = 0, tool = 'paint', mode = 'hard', opacity = 0.55, brushPct = 3, procWidth = 320;
 let source = null, stream = null, facing = 'user', frozen = false, mirror = true, needGrab = false;
-let frame = null, ovData = null, ovDirty = true, modelDirty = false, plotDirty = true, lastPlot = 0;
-let query = null, xq = null, cursor = null, painting = false, lastQuery = 0;
+let frame = null, F = null, ovData = null, ovDirty = true, modelDirty = false, plotDirty = true, lastPlot = 0;
+let query = null, xq = null, cursor = null, painting = false, lastQuery = 0, axX = 0, axY = 1;
+let integ = null, lumBuf = null, gxBuf = null, gyBuf = null, fpsT = 0, fpsN = 0;
+const ORIENT_R = 5;
+// sRGB (0..255) -> linear RGB
+const LIN = Float32Array.from({length: 256}, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+const labF = t => t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
 const trail = [];
 
 const video = document.createElement('video');
@@ -158,74 +245,186 @@ const view = $('view'), vctx = view.getContext('2d');
 const plot = $('plot'), plctx = plot.getContext('2d');
 const bg = document.createElement('canvas'), bgctx = bg.getContext('2d');
 
-// ---------- features and model ----------
-function chroma(R, G, B) {
-	const s = R + G + B;
-	return s > 0 ? [R / s, G / s] : [1 / 3, 1 / 3];
-}
-
-function addSample(k, r, g) {
-	const c = classes[k], s = c.s;
-	c.n++;
-	s[0] += r; s[1] += g; s[2] += r * r; s[3] += r * g; s[4] += g * g;
-	// reservoir sample of the training points (only for plotting)
-	if (c.pts.length < CAP) c.pts.push([r, g]);
-	else { const j = Math.floor(Math.random() * c.n); if (j < CAP) c.pts[j] = [r, g]; }
-}
-
-function updateModels() {
-	for (const c of classes) {
-		c.model = null;
-		const n = c.n, s = c.s;
-		if (n < 3) continue;
-		const mr = s[0] / n, mg = s[1] / n;
-		const a = Math.max(0, (s[2] - n * mr * mr) / (n - 1)) + EPS;
-		const b = (s[3] - n * mr * mg) / (n - 1);
-		const d = Math.max(0, (s[4] - n * mg * mg) / (n - 1)) + EPS;
-		const det = a * d - b * b;
-		if (!(det > 0)) continue;
-		c.model = {mr, mg, a, b, d, ia: d / det, ib: -b / det, id: a / det,
-			logn: -Math.log(2 * Math.PI) - 0.5 * Math.log(det)};
+// all DF features of every processed pixel, row-major [pixel][feature]
+function computeFeatures() {
+	const W = proc.width, H = proc.height, N = W * H, d = frame.data, W1 = W + 1;
+	if (!F || F.length !== N * DF) {
+		F = new Float32Array(N * DF);
+		lumBuf = new Float32Array(N); gxBuf = new Float32Array(N); gyBuf = new Float32Array(N);
+		integ = Array.from({length: 8}, () => new Float64Array(W1 * (H + 1)));
+	}
+	const [IR, IG, IB, IV, IV2, IXX, IYY, IXY] = integ;
+	const sx = W > 1 ? 1 / (W - 1) : 0, sy = H > 1 ? 1 / (H - 1) : 0;
+	for (let y = 0; y < H; y++) {
+		let rR = 0, rG = 0, rB = 0, rV = 0, rV2 = 0;
+		for (let x = 0; x < W; x++) {
+			const i = y * W + x, o = i * DF;
+			const R = d[4 * i] / 255, G = d[4 * i + 1] / 255, B = d[4 * i + 2] / 255, s = R + G + B;
+			F[o + OFF.chroma] = s > 0 ? R / s : 1 / 3;
+			F[o + OFF.chroma + 1] = s > 0 ? G / s : 1 / 3;
+			F[o + OFF.rgb] = R; F[o + OFF.rgb + 1] = G; F[o + OFF.rgb + 2] = B;
+			const mx = Math.max(R, G, B), mn = Math.min(R, G, B), c = mx - mn;
+			let h = 0;
+			if (c > 0) h = (mx === R ? ((G - B) / c + 6) % 6 : mx === G ? (B - R) / c + 2 : (R - G) / c + 4) * Math.PI / 3;
+			const S = mx > 0 ? c / mx : 0;
+			F[o + OFF.hsv] = S * Math.cos(h); F[o + OFF.hsv + 1] = S * Math.sin(h); F[o + OFF.hsv + 2] = mx;
+			const lr = LIN[d[4 * i]], lg = LIN[d[4 * i + 1]], lb = LIN[d[4 * i + 2]];
+			const fx = labF((0.4124 * lr + 0.3576 * lg + 0.1805 * lb) / 0.95047);
+			const fy = labF(0.2126 * lr + 0.7152 * lg + 0.0722 * lb);
+			const fz = labF((0.0193 * lr + 0.1192 * lg + 0.9505 * lb) / 1.08883);
+			F[o + OFF.lab] = 1.16 * fy - 0.16; F[o + OFF.lab + 1] = 5 * (fx - fy); F[o + OFF.lab + 2] = 2 * (fy - fz);
+			F[o + OFF.pos] = x * sx; F[o + OFF.pos + 1] = y * sy;
+			const V = s / 3;
+			lumBuf[i] = V;
+			rR += R; rG += G; rB += B; rV += V; rV2 += V * V;
+			const q = (y + 1) * W1 + x + 1, u = y * W1 + x + 1;
+			IR[q] = IR[u] + rR; IG[q] = IG[u] + rG; IB[q] = IB[u] + rB; IV[q] = IV[u] + rV; IV2[q] = IV2[u] + rV2;
+		}
+	}
+	// box means via integral images
+	for (const l of LEVELS) {
+		const r = Math.max(1, Math.round(l * W / 320)), om = OFF['mean' + l], ot = OFF['tex' + l];
+		for (let y = 0; y < H; y++) {
+			const y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
+			for (let x = 0; x < W; x++) {
+				const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1);
+				const a = y0 * W1 + x0, b = y0 * W1 + x1, c = y1 * W1 + x0, e = y1 * W1 + x1;
+				const inv = 1 / ((x1 - x0) * (y1 - y0)), o = (y * W + x) * DF;
+				F[o + om] = (IR[e] - IR[b] - IR[c] + IR[a]) * inv;
+				F[o + om + 1] = (IG[e] - IG[b] - IG[c] + IG[a]) * inv;
+				F[o + om + 2] = (IB[e] - IB[b] - IB[c] + IB[a]) * inv;
+				const mV = (IV[e] - IV[b] - IV[c] + IV[a]) * inv, mV2 = (IV2[e] - IV2[b] - IV2[c] + IV2[a]) * inv;
+				F[o + ot] = Math.sqrt(Math.max(0, mV2 - mV * mV));
+			}
+		}
+	}
+	// Sobel gradient magnitude of the brightness
+	const L = lumBuf, og = OFF.grad;
+	for (let y = 0; y < H; y++) {
+		const ym = Math.max(0, y - 1) * W, y0 = y * W, yp = Math.min(H - 1, y + 1) * W;
+		for (let x = 0; x < W; x++) {
+			const xm = Math.max(0, x - 1), xp = Math.min(W - 1, x + 1);
+			const gx = L[ym + xp] + 2 * L[y0 + xp] + L[yp + xp] - L[ym + xm] - 2 * L[y0 + xm] - L[yp + xm];
+			const gy = L[yp + xm] + 2 * L[yp + x] + L[yp + xp] - L[ym + xm] - 2 * L[ym + x] - L[ym + xp];
+			F[(y0 + x) * DF + og] = Math.hypot(gx, gy) / 4;
+			gxBuf[y0 + x] = gx / 4; gyBuf[y0 + x] = gy / 4;
+		}
+	}
+	// structure tensor, averaged over a square window -> dominant orientation and coherence
+	for (let y = 0; y < H; y++) {
+		let rxx = 0, ryy = 0, rxy = 0;
+		for (let x = 0; x < W; x++) {
+			const i = y * W + x, gx = gxBuf[i], gy = gyBuf[i];
+			rxx += gx * gx; ryy += gy * gy; rxy += gx * gy;
+			const q = (y + 1) * W1 + x + 1, u = y * W1 + x + 1;
+			IXX[q] = IXX[u] + rxx; IYY[q] = IYY[u] + ryy; IXY[q] = IXY[u] + rxy;
+		}
+	}
+	const rr = Math.max(1, Math.round(ORIENT_R * W / 320)), oo = OFF.orient;
+	for (let y = 0; y < H; y++) {
+		const y0 = Math.max(0, y - rr), y1 = Math.min(H, y + rr + 1);
+		for (let x = 0; x < W; x++) {
+			const x0 = Math.max(0, x - rr), x1 = Math.min(W, x + rr + 1);
+			const a = y0 * W1 + x0, b = y0 * W1 + x1, c = y1 * W1 + x0, e = y1 * W1 + x1;
+			const jxx = IXX[e] - IXX[b] - IXX[c] + IXX[a], jyy = IYY[e] - IYY[b] - IYY[c] + IYY[a];
+			const jxy = IXY[e] - IXY[b] - IXY[c] + IXY[a];
+			const n = jxx + jyy + 1e-3 * (x1 - x0) * (y1 - y0), o = (y * W + x) * DF;
+			F[o + oo] = (jxx - jyy) / n; F[o + oo + 1] = 2 * jxy / n;
+		}
 	}
 }
 
+// ---------- model ----------
+function addSample(k, vec) {
+	const c = classes[k];
+	c.n++;
+	// reservoir sample: uniform random subset of all painted pixels
+	if (c.pts.length < CAP) c.pts.push(vec);
+	else { const j = Math.floor(Math.random() * c.n); if (j < CAP) c.pts[j] = vec; }
+}
+
+function cholesky(C, D) {
+	const L = new Float64Array(D * D);
+	for (let i = 0; i < D; i++) for (let j = 0; j <= i; j++) {
+		let s = C[i * D + j];
+		for (let t = 0; t < j; t++) s -= L[i * D + t] * L[j * D + t];
+		if (i === j) { if (!(s > 0)) return null; L[i * D + i] = Math.sqrt(s); }
+		else L[i * D + j] = s / L[j * D + j];
+	}
+	return L;
+}
+
+function fit(pts) {
+	const D = sel.length, m = pts.length;
+	if (m < Math.max(3, D + 1)) return null;
+	const mu = new Float64Array(D), C = new Float64Array(D * D), dv = new Float64Array(D);
+	for (const p of pts) for (let i = 0; i < D; i++) mu[i] += p[sel[i]];
+	for (let i = 0; i < D; i++) mu[i] /= m;
+	for (const p of pts) {
+		for (let i = 0; i < D; i++) dv[i] = p[sel[i]] - mu[i];
+		for (let i = 0; i < D; i++) for (let j = 0; j <= i; j++) C[i * D + j] += dv[i] * dv[j];
+	}
+	for (let i = 0; i < D; i++) for (let j = 0; j <= i; j++) { C[i * D + j] /= m - 1; C[j * D + i] = C[i * D + j]; }
+	for (let eps = EPS; eps < 1; eps *= 10) {
+		const Ce = C.slice();
+		for (let i = 0; i < D; i++) Ce[i * D + i] += eps;
+		const L = cholesky(Ce, D);
+		if (!L) continue;
+		let logdet = 0;
+		const invd = new Float64Array(D);
+		for (let i = 0; i < D; i++) { logdet += 2 * Math.log(L[i * D + i]); invd[i] = 1 / L[i * D + i]; }
+		return {D, mu, C: Ce, L, invd, logn: -0.5 * D * Math.log(2 * Math.PI) - 0.5 * logdet};
+	}
+	return null;
+}
+
+function updateModels() { for (const c of classes) c.model = fit(c.pts); }
+
 const active = () => classes.map((c, k) => c.model ? k : -1).filter(k => k >= 0);
 
-// log f_k(x) for all trained classes
-function logDensities(r, g) {
-	return classes.map(c => {
-		const m = c.model;
-		if (!m) return null;
-		const dr = r - m.mr, dg = g - m.mg;
-		return m.logn - 0.5 * (m.ia * dr * dr + 2 * m.ib * dr * dg + m.id * dg * dg);
-	});
+// log N(x; mu, C) with x[i] = vec[base + sel[i]], via forward substitution L z = x - mu
+function logDensity(m, vec, base, z) {
+	const D = m.D, L = m.L;
+	let q = 0;
+	for (let i = 0; i < D; i++) {
+		let s = vec[base + sel[i]] - m.mu[i];
+		const row = i * D;
+		for (let j = 0; j < i; j++) s -= L[row + j] * z[j];
+		s *= m.invd[i];
+		z[i] = s; q += s * s;
+	}
+	return m.logn - 0.5 * q;
 }
 
 function classify() {
-	const act = active(), d = frame.data, o = ovData.data;
-	const L = new Float64Array(K), W = new Float64Array(K);
-	const ms = classes.map(c => c.model);
-	for (let i = 0; i < d.length; i += 4) {
-		if (!act.length || mode === 'camera') { o[i + 3] = 0; continue; }
-		const R = d[i], G = d[i + 1], B = d[i + 2], s = R + G + B;
-		const r = s > 0 ? R / s : 1 / 3, g = s > 0 ? G / s : 1 / 3;
-		let best = act[0], lmax = -Infinity;
-		for (const k of act) {
-			const m = ms[k], dr = r - m.mr, dg = g - m.mg;
-			const l = m.logn - 0.5 * (m.ia * dr * dr + 2 * m.ib * dr * dg + m.id * dg * dg);
-			L[k] = l;
-			if (l > lmax) { lmax = l; best = k; }
+	const act = active(), o = ovData.data, N = proc.width * proc.height;
+	if (!act.length || mode === 'camera') {
+		for (let p = 0; p < N; p++) o[4 * p + 3] = 0;
+		octx.putImageData(ovData, 0, 0);
+		return;
+	}
+	const ms = act.map(k => classes[k].model), cols = act.map(k => COLORS[k]), A = act.length;
+	const z = new Float64Array(sel.length), L = new Float64Array(A);
+	for (let p = 0; p < N; p++) {
+		const base = p * DF;
+		let best = 0, lmax = -Infinity;
+		for (let c = 0; c < A; c++) {
+			const l = logDensity(ms[c], F, base, z);
+			L[c] = l;
+			if (l > lmax) { lmax = l; best = c; }
 		}
+		const i = 4 * p;
 		if (mode === 'hard') {
-			const c = COLORS[best];
+			const c = cols[best];
 			o[i] = c[0]; o[i + 1] = c[1]; o[i + 2] = c[2];
 		} else {
 			// normalize in the log domain to avoid underflow
-			let z = 0;
-			for (const k of act) { W[k] = Math.exp(L[k] - lmax); z += W[k]; }
-			let cr = 0, cg = 0, cb = 0;
-			for (const k of act) { const w = W[k] / z; cr += w * COLORS[k][0]; cg += w * COLORS[k][1]; cb += w * COLORS[k][2]; }
-			o[i] = cr; o[i + 1] = cg; o[i + 2] = cb;
+			let zs = 0, cr = 0, cg = 0, cb = 0;
+			for (let c = 0; c < A; c++) {
+				const w = Math.exp(L[c] - lmax);
+				zs += w; cr += w * cols[c][0]; cg += w * cols[c][1]; cb += w * cols[c][2];
+			}
+			o[i] = cr / zs; o[i + 1] = cg / zs; o[i + 2] = cb / zs;
 		}
 		o[i + 3] = 255;
 	}
@@ -236,9 +435,9 @@ function classify() {
 function setStatus(t) { $('status').textContent = t; }
 
 function setSize(w, h) {
-	const s = Math.min(1, 960 / Math.max(w, h)), ps = 320 / Math.max(w, h);
+	const s = Math.min(1, 960 / Math.max(w, h)), ps = procWidth / w;
 	full.width = view.width = Math.round(w * s); full.height = view.height = Math.round(h * s);
-	proc.width = ov.width = Math.max(1, Math.round(w * ps)); proc.height = ov.height = Math.max(1, Math.round(h * ps));
+	proc.width = ov.width = procWidth; proc.height = ov.height = Math.max(1, Math.round(h * ps));
 	ovData = octx.createImageData(ov.width, ov.height);
 }
 
@@ -246,13 +445,14 @@ function grab() {
 	const w = source === video ? video.videoWidth : source.naturalWidth || source.width;
 	const h = source === video ? video.videoHeight : source.naturalHeight || source.height;
 	if (!w || !h) return false;
-	if (Math.round(w * Math.min(1, 960 / Math.max(w, h))) !== full.width || !ovData) setSize(w, h);
+	if (Math.round(w * Math.min(1, 960 / Math.max(w, h))) !== full.width || proc.width !== procWidth || !ovData) setSize(w, h);
 	fctx.save();
 	if (mirror && source === video) { fctx.translate(full.width, 0); fctx.scale(-1, 1); }
 	fctx.drawImage(source, 0, 0, full.width, full.height);
 	fctx.restore();
 	pctx.drawImage(full, 0, 0, proc.width, proc.height);
 	frame = pctx.getImageData(0, 0, proc.width, proc.height);
+	computeFeatures();
 	return true;
 }
 
@@ -291,16 +491,88 @@ $('btnFlip').onclick = () => {
 	mirror = facing === 'user'; $('mirror').checked = mirror;
 	if (stream) startCamera();
 };
+function useStill(src) {
+	stopCamera(); $('btnCam').textContent = 'Start camera';
+	source = src; needGrab = true;
+	frozen = false; $('freeze').checked = false;
+	$('hint').style.display = 'none';
+	setStatus('');
+}
+
+// Random synthetic test scene (new layout, colors and noise on every click; works offline).
+// Regions need different features: ball vs. grass (color), road vs. gravel (same mean gray, only
+// texture differs), clouds vs. road (brightness), grass blades vs. gravel (orientation).
+function makeRandomScene() {
+	const W = 640, H = 480, rnd = Math.random;
+	const uni = (lo, hi) => lo + (hi - lo) * rnd();
+	const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+	const hsv = (h, s, v) => [5, 3, 1].map(n => { const k = (n + h / 60) % 6; return 255 * (v - v * s * Math.max(0, Math.min(k, 4 - k, 1))); });
+	const c = document.createElement('canvas');
+	c.width = W; c.height = H;
+	const ctx = c.getContext('2d'), im = ctx.createImageData(W, H), d = im.data;
+	const hz = Math.round(H * uni(0.28, 0.45));
+	const skyTop = [uni(40, 80), uni(100, 150), uni(200, 245)], skyLow = [uni(170, 200), uni(215, 235), uni(240, 252)];
+	const clouds = Array.from({length: 2 + Math.floor(4 * rnd())},
+		() => [uni(0, W), uni(0.15, 0.75) * hz, uni(40, 110), uni(10, 26)]);
+	const vx = W * uni(0.4, 0.6), bx = W * uni(0.38, 0.62), bend = uni(-0.2, 0.2) * W, hwB = uni(90, 160);
+	const road = u => [vx + (bx - vx) * u + bend * u * (1 - u), 4 + hwB * u];
+	const grassLeft = rnd() < 0.5, roadGray = uni(100, 145);
+	const grass = [uni(55, 95), uni(125, 165), uni(30, 65)];
+	// ball on the grass side
+	const bu = uni(0.45, 0.8), by = hz + bu * (H - hz), br = (0.35 + 0.65 * bu) * uni(35, 65);
+	const [rcx, rhw] = road(bu);
+	const lo = grassLeft ? br + 5 : rcx + rhw + br + 10, hi = grassLeft ? rcx - rhw - br - 10 : W - br - 5;
+	const ballX = hi > lo ? uni(lo, hi) : (lo + hi) / 2;
+	const ballCol = hsv([0, 25, 50, 200, 230, 280, 320][Math.floor(7 * rnd())], uni(0.75, 0.95), 1);
+	// vertically correlated noise -> grass blades
+	const blade = new Float32Array(W);
+	for (let y = 0; y < H; y++) {
+		const u = (y - hz) / (H - hz), [rc, rw] = road(Math.max(0, u));
+		for (let x = 0; x < W; x++) {
+			let r, g, b;
+			if (y < hz) {
+				const t = y / hz;
+				r = skyTop[0] + (skyLow[0] - skyTop[0]) * t; g = skyTop[1] + (skyLow[1] - skyTop[1]) * t; b = skyTop[2] + (skyLow[2] - skyTop[2]) * t;
+				let w = 0;
+				for (const [cx, cy, ax, ay] of clouds) w = Math.max(w, Math.exp(-((((x - cx) / ax) ** 2 + ((y - cy) / ay) ** 2) ** 2)));
+				r += (245 - r) * w; g += (245 - g) * w; b += (248 - b) * w;
+				const n = 2 * gauss(); r += n; g += n; b += n;
+			} else {
+				blade[x] = 0.8 * blade[x] + 0.6 * gauss();
+				if (Math.abs(x - rc) < rw) {
+					r = g = b = roadGray + 3 * gauss();
+					if (Math.abs(x - rc) < 1 + 4 * u && Math.floor(14 * Math.sqrt(u)) % 2 === 0) r = g = b = 235;
+				} else if ((x < rc) === grassLeft) {
+					const n = 32 * blade[x], shade = 0.75 + 0.4 * u;
+					r = grass[0] * shade + 0.5 * n; g = grass[1] * shade + n; b = grass[2] * shade + 0.3 * n;
+				} else {
+					r = g = b = roadGray + 42 * gauss();
+				}
+				const sx = (x - ballX - 0.35 * br) / (br * 1.2), sy = (y - by - br + 0.1 * br) / (br * 0.28);
+				if (sx * sx + sy * sy < 1) { r *= 0.55; g *= 0.55; b *= 0.55; }
+			}
+			const ux = (x - ballX) / br, uy = (y - by) / br;
+			if (ux * ux + uy * uy < 1) {
+				const uz = Math.sqrt(1 - ux * ux - uy * uy);
+				const l = Math.max(0, -0.45 * ux - 0.55 * uy + 0.7 * uz), spec = 200 * l ** 30;
+				r = ballCol[0] * (0.2 + 0.75 * l) + spec; g = ballCol[1] * (0.2 + 0.75 * l) + spec; b = ballCol[2] * (0.2 + 0.75 * l) + spec;
+				const n = 3 * gauss(); r += n; g += n; b += n;
+			}
+			const i = 4 * (y * W + x);
+			d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255;
+		}
+	}
+	ctx.putImageData(im, 0, 0);
+	return c;
+}
+$('btnStd').onclick = () => useStill(makeRandomScene());
+
 $('file').onchange = e => {
 	const f = e.target.files[0];
 	if (!f) return;
 	const img = new Image();
 	img.onload = () => {
-		stopCamera(); $('btnCam').textContent = 'Start camera';
-		source = img; needGrab = true;
-		frozen = false; $('freeze').checked = false;
-		$('hint').style.display = 'none';
-		setStatus('');
+		useStill(img);
 		URL.revokeObjectURL(img.src);
 	};
 	img.onerror = () => setStatus('Could not load the image.');
@@ -308,6 +580,7 @@ $('file').onchange = e => {
 };
 $('mirror').onchange = e => { mirror = e.target.checked; needGrab = true; };
 $('freeze').onchange = e => { frozen = e.target.checked; needGrab = !frozen; };
+$('res').onchange = e => { procWidth = +e.target.value; needGrab = true; ovDirty = true; };
 
 // ---------- UI ----------
 function buildClassUI() {
@@ -332,7 +605,7 @@ function selectClass(k) {
 	document.querySelectorAll('#classes .cls').forEach((el, j) => el.classList.toggle('active', j === k));
 }
 function clearClass(k) {
-	classes[k] = {n: 0, s: [0, 0, 0, 0, 0], pts: [], model: null};
+	classes[k] = newClass();
 	modelDirty = true;
 	updateCounts();
 }
@@ -340,14 +613,57 @@ function setTool(t) {
 	tool = t;
 	document.querySelector(`input[name=tool][value=${t}]`).checked = true;
 }
+
+function buildFeatureUI() {
+	const box = $('features');
+	box.innerHTML = '';
+	const rows = [...new Set(GROUPS.map(g => g.row))];
+	for (const r of rows) {
+		const div = document.createElement('div');
+		div.className = 'row';
+		div.innerHTML = `<span class="grp">${r}:</span>`;
+		for (const g of GROUPS.filter(g => g.row === r)) {
+			const lab = document.createElement('label');
+			lab.title = g.names.join(', ');
+			lab.innerHTML = `<input type="checkbox" ${g.on ? 'checked' : ''}> ${g.label}`;
+			lab.querySelector('input').onchange = e => {
+				g.on = e.target.checked;
+				if (!updateSelection()) { g.on = true; e.target.checked = true; updateSelection(); }
+			};
+			div.appendChild(lab);
+		}
+		box.appendChild(div);
+	}
+}
+
+function updateSelection() {
+	const s = GROUPS.filter(g => g.on).flatMap(g => g.names.map((_, j) => g.off + j));
+	if (s.length < 2) { setStatus('Select at least two feature dimensions.'); return false; }
+	setStatus('');
+	const fx = sel[axX], fy = sel[axY];
+	sel = s;
+	$('dim').textContent = `(D = ${sel.length})`;
+	// keep the plotted features if they are still selected
+	axX = sel.indexOf(fx); axY = sel.indexOf(fy);
+	if (axX < 0) axX = axY === 0 ? 1 : 0;
+	if (axY < 0 || axY === axX) axY = axX === 0 ? 1 : 0;
+	for (const [id, v] of [['axX', axX], ['axY', axY]]) {
+		$(id).innerHTML = sel.map((f, i) => `<option value="${i}">${FNAMES[f]}</option>`).join('');
+		$(id).value = v;
+	}
+	modelDirty = true;
+	return true;
+}
+$('axX').onchange = e => { axX = +e.target.value; autoView = true; $('zoom').checked = true; plotDirty = true; };
+$('axY').onchange = e => { axY = +e.target.value; autoView = true; $('zoom').checked = true; plotDirty = true; };
+
 $('clearAll').onclick = () => { for (let k = 0; k < K; k++) clearClass(k); };
 document.querySelectorAll('input[name=tool]').forEach(el => el.onchange = () => setTool(el.value));
 document.querySelectorAll('input[name=mode]').forEach(el => el.onchange = () => { mode = el.value; ovDirty = true; });
 $('opacity').oninput = e => { opacity = +e.target.value; };
 $('brush').oninput = e => { brushPct = +e.target.value; };
-$('zoom').onchange = e => { autoView = e.target.checked; plotDirty = true; };
 document.addEventListener('keydown', e => {
-	if (e.target.tagName === 'INPUT' && e.target.type !== 'radio' && e.target.type !== 'checkbox' && e.target.type !== 'range') return;
+	if (e.target.tagName === 'SELECT' || (e.target.tagName === 'INPUT' && !['radio', 'checkbox', 'range'].includes(e.target.type))) return;
 	if (e.key >= '1' && e.key <= String(K)) selectClass(+e.key - 1);
 	else if (e.key === 'f' || e.key === 'F') { $('freeze').checked = !frozen; $('freeze').onchange({target: $('freeze')}); }
 	else if (e.key === 'q' || e.key === 'Q') setTool(tool === 'query' ? 'paint' : 'query');
@@ -369,10 +685,9 @@ function paintAt(u, v) {
 	for (let y = Math.max(0, Math.floor(cy - rad)); y <= Math.min(H - 1, Math.ceil(cy + rad)); y++) {
 		for (let x = Math.max(0, Math.floor(cx - rad)); x <= Math.min(W - 1, Math.ceil(cx + rad)); x++) {
 			if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 > rad * rad) continue;
-			const i = 4 * (y * W + x), R = d[i], G = d[i + 1], B = d[i + 2];
-			if (R + G + B < DARK) continue;
-			const [r, g] = chroma(R, G, B);
-			addSample(cur, r, g);
+			const p = y * W + x;
+			if (d[4 * p] + d[4 * p + 1] + d[4 * p + 2] < DARK) continue;
+			addSample(cur, F.slice(p * DF, (p + 1) * DF));
 		}
 	}
 	trail.push({u, v, k: cur, t: performance.now()});
@@ -401,7 +716,7 @@ view.addEventListener('pointerleave', () => { cursor = null; });
 
 // ---------- query panel ----------
 function fmtDensity(l) {
-	if (l === null) return '<span class="small">no data</span>';
+	if (l === null) return '<span class="small">no model</span>';
 	const e10 = l / Math.LN10;
 	if (e10 > -3 && e10 < 5) return Math.exp(l).toPrecision(3);
 	const e = Math.floor(e10);
@@ -410,28 +725,31 @@ function fmtDensity(l) {
 
 function updateQuery() {
 	const el = $('query');
-	if (!query || !frame) { xq = null; return; }
+	if (!query || !F) { xq = null; return; }
 	const W = proc.width, H = proc.height, d = frame.data;
 	const x0 = Math.min(W - 1, Math.floor(query[0] * W)), y0 = Math.min(H - 1, Math.floor(query[1] * H));
+	xq = new Float64Array(DF);
 	let R = 0, G = 0, B = 0, n = 0;
 	for (let y = Math.max(0, y0 - 1); y <= Math.min(H - 1, y0 + 1); y++)
 		for (let x = Math.max(0, x0 - 1); x <= Math.min(W - 1, x0 + 1); x++) {
-			const i = 4 * (y * W + x); R += d[i]; G += d[i + 1]; B += d[i + 2]; n++;
+			const p = y * W + x;
+			for (let f = 0; f < DF; f++) xq[f] += F[p * DF + f];
+			R += d[4 * p]; G += d[4 * p + 1]; B += d[4 * p + 2]; n++;
 		}
-	R /= n; G /= n; B /= n;
-	xq = chroma(R, G, B);
-	const L = logDensities(...xq), act = active();
-	let html = `<div><u>x</u><sub>q</sub> = [${xq[0].toFixed(3)}, ${xq[1].toFixed(3)}]<sup>T</sup>
-		<span class="sw" style="background:rgb(${R | 0},${G | 0},${B | 0})"></span> (r, g of the 3×3 pixel neighborhood)</div>`;
+	for (let f = 0; f < DF; f++) xq[f] /= n;
+	const z = new Float64Array(sel.length), act = active();
+	const L = classes.map(c => c.model ? logDensity(c.model, xq, 0, z) : null);
+	let html = `<div class="xq"><span class="sw" style="background:rgb(${R / n | 0},${G / n | 0},${B / n | 0})"></span>
+		<u>x</u><sub>q</sub> (3×3 neighborhood): ${sel.map(f => `${FNAMES[f]} = ${xq[f].toFixed(3)}`).join(', ')}</div>`;
 	if (!act.length) {
-		html += '<div>Paint training data (at least 3 points) for at least one class.</div>';
+		html += `<div>Paint at least ${Math.max(3, sel.length + 1)} training pixels for at least one class.</div>`;
 	} else {
 		const lmax = Math.max(...act.map(k => L[k]));
-		const w = L.map(l => l === null ? 0 : Math.exp(l - lmax)), z = w.reduce((a, b) => a + b, 0);
+		const w = L.map(l => l === null ? 0 : Math.exp(l - lmax)), zs = w.reduce((a, b) => a + b, 0);
 		const best = act.reduce((a, k) => L[k] > L[a] ? k : a, act[0]);
 		html += '<table><tr><th></th><th>v<sub>k</sub> = f<sub>k</sub>(x<sub>q</sub>)</th><th>soft</th></tr>';
 		classes.forEach((c, k) => {
-			const p = 100 * w[k] / z;
+			const p = 100 * w[k] / zs;
 			html += `<tr><td><span class="sw" style="background:${rgb(COLORS[k])}"></span> ${k + 1}</td>
 				<td>${fmtDensity(L[k])}</td>
 				<td style="width:45%"><div class="bar" style="width:${p}%;background:${rgb(COLORS[k], 0.7)}"></div>${p.toFixed(1)} %</td></tr>`;
@@ -442,23 +760,31 @@ function updateQuery() {
 	el.innerHTML = html;
 }
 
-// ---------- feature space plot ----------
+// ---------- feature space plot (2D projection) ----------
 let pv = {r0: 0, g0: 0, span: 1}, autoView = true, plotRaf = 0;
 const PM = {l: 38, b: 30, t: 8, r: 8};
+
+// 2D marginal of a class Gaussian on the plotted features
+function marginal(m) {
+	const D = m.D, a = m.C[axX * D + axX], b = m.C[axX * D + axY], d = m.C[axY * D + axY], det = a * d - b * b;
+	return {mr: m.mu[axX], mg: m.mu[axY], a, b, d, ia: d / det, ib: -b / det, id: a / det,
+		logn: -Math.log(2 * Math.PI) - 0.5 * Math.log(det)};
+}
 
 function plotView() {
 	let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
 	const take = (r, g) => { lo = [Math.min(lo[0], r), Math.min(lo[1], g)]; hi = [Math.max(hi[0], r), Math.max(hi[1], g)]; };
+	const fx = sel[axX], fy = sel[axY];
 	for (const c of classes) {
-		for (const p of c.pts) take(p[0], p[1]);
+		for (const p of c.pts) take(p[fx], p[fy]);
 		if (c.model) {
-			const m = c.model, sr = 3 * Math.sqrt(m.a), sg = 3 * Math.sqrt(m.d);
+			const m = marginal(c.model), sr = 3 * Math.sqrt(m.a), sg = 3 * Math.sqrt(m.d);
 			take(m.mr - sr, m.mg - sg); take(m.mr + sr, m.mg + sg);
 		}
 	}
-	if (xq) take(xq[0], xq[1]);
+	if (xq) take(xq[fx], xq[fy]);
 	if (!(hi[0] > lo[0] || hi[1] > lo[1])) return {r0: 0, g0: 0, span: 1};
-	const span = Math.min(1.2, Math.max(0.02, 1.15 * Math.max(hi[0] - lo[0], hi[1] - lo[1])));
+	const span = Math.min(3, Math.max(0.02, 1.15 * Math.max(hi[0] - lo[0], hi[1] - lo[1])));
 	return {r0: (lo[0] + hi[0] - span) / 2, g0: (lo[1] + hi[1] - span) / 2, span};
 }
 
@@ -468,19 +794,21 @@ function niceStep(x) {
 }
 
 function computeBackground() {
-	const G = 150, img = bgctx.createImageData(G, G), o = img.data, act = active();
+	const G = 150, act = active(), ms = act.map(k => marginal(classes[k].model));
 	bg.width = bg.height = G;
+	const img = bgctx.createImageData(G, G), o = img.data;
 	for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
-		const r = pv.r0 + (i + 0.5) / G * pv.span, g = pv.g0 + (1 - (j + 0.5) / G) * pv.span, b = 1 - r - g;
+		const r = pv.r0 + (i + 0.5) / G * pv.span, g = pv.g0 + (1 - (j + 0.5) / G) * pv.span;
 		const q = 4 * (j * G + i);
-		if (r < 0 || g < 0 || b < 0) { o[q] = o[q + 1] = o[q + 2] = 225; o[q + 3] = 255; continue; }
-		// chromaticity color, lightened
-		const mx = Math.max(r, g, b);
-		let c = [r / mx * 255, g / mx * 255, b / mx * 255].map(v => 0.45 * v + 0.55 * 255);
-		if (act.length) {
-			const L = logDensities(r, g);
-			const best = act.reduce((a, k) => L[k] > L[a] ? k : a, act[0]);
-			c = c.map((v, t) => 0.55 * v + 0.45 * COLORS[best][t]);
+		let c = [250, 250, 250];
+		if (ms.length) {
+			let best = 0, lmax = -Infinity;
+			ms.forEach((m, t) => {
+				const dr = r - m.mr, dg = g - m.mg;
+				const l = m.logn - 0.5 * (m.ia * dr * dr + 2 * m.ib * dr * dg + m.id * dg * dg);
+				if (l > lmax) { lmax = l; best = t; }
+			});
+			c = c.map((v, t) => 0.7 * v + 0.3 * COLORS[act[best]][t]);
 		}
 		o[q] = c[0]; o[q + 1] = c[1]; o[q + 2] = c[2]; o[q + 3] = 255;
 	}
@@ -489,10 +817,10 @@ function computeBackground() {
 
 function drawPlot(recompute) {
 	const dpr = window.devicePixelRatio || 1, Wc = plot.clientWidth;
-	if (!Wc) return;
+	if (!Wc || sel.length < 2) return;
 	if (plot.width !== Math.round(Wc * dpr)) { plot.width = plot.height = Math.round(Wc * dpr); recompute = true; }
 	if (recompute) { if (autoView) pv = plotView(); computeBackground(); }
-	const ctx = plctx, m = PM, w = Wc - m.l - m.r, h = Wc - m.t - m.b;
+	const ctx = plctx, m = PM, w = Wc - m.l - m.r, h = Wc - m.t - m.b, fx = sel[axX], fy = sel[axY];
 	ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 	ctx.clearRect(0, 0, Wc, Wc);
 	ctx.imageSmoothingEnabled = false;
@@ -502,12 +830,12 @@ function drawPlot(recompute) {
 	ctx.beginPath(); ctx.rect(m.l, m.t, w, h); ctx.clip();
 	classes.forEach((c, k) => {
 		ctx.fillStyle = rgb(COLORS[k], 0.45);
-		for (const p of c.pts) ctx.fillRect(X(p[0]) - 1, Y(p[1]) - 1, 2, 2);
+		for (const p of c.pts) ctx.fillRect(X(p[fx]) - 1, Y(p[fy]) - 1, 2, 2);
 	});
 	classes.forEach((c, k) => {
-		const md = c.model;
-		if (!md) return;
-		// Cholesky factor of C maps the unit circle to the 1σ ellipse
+		if (!c.model) return;
+		const md = marginal(c.model);
+		// Cholesky factor of the 2x2 marginal covariance maps the unit circle to the 1σ ellipse
 		const l11 = Math.sqrt(md.a), l21 = md.b / l11, l22 = Math.sqrt(Math.max(0, md.d - l21 * l21));
 		ctx.strokeStyle = rgb(COLORS[k].map(v => v * 0.6));
 		for (const s of [1, 2, 3]) {
@@ -524,7 +852,7 @@ function drawPlot(recompute) {
 		ctx.beginPath(); ctx.arc(X(md.mr), Y(md.mg), 4, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
 	});
 	if (xq) {
-		const x = X(xq[0]), y = Y(xq[1]);
+		const x = X(xq[fx]), y = Y(xq[fy]);
 		for (const [col, lw] of [['#fff', 4], ['#000', 2]]) {
 			ctx.strokeStyle = col; ctx.lineWidth = lw;
 			ctx.beginPath(); ctx.moveTo(x - 7, y - 7); ctx.lineTo(x + 7, y + 7); ctx.moveTo(x + 7, y - 7); ctx.lineTo(x - 7, y + 7); ctx.stroke();
@@ -542,18 +870,21 @@ function drawPlot(recompute) {
 	for (let v = Math.ceil(pv.g0 / st) * st; v <= pv.g0 + pv.span + 1e-12; v += st) {
 		ctx.fillRect(m.l - 4, Y(v), 4, 1); ctx.fillText(v.toFixed(dec), m.l - 6, Y(v));
 	}
-	ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText('r', m.l + w, m.t + h + 28);
-	ctx.save(); ctx.translate(10, m.t + 8); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'right'; ctx.fillText('g', 0, 0); ctx.restore();
+	ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText(FNAMES[fx], m.l + w, m.t + h + 28);
+	ctx.save(); ctx.translate(10, m.t + 4); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'right'; ctx.fillText(FNAMES[fy], 0, 0); ctx.restore();
+	$('plotNote').textContent = sel.length === 2
+		? 'Ellipses: 1σ, 2σ, 3σ; background: decision regions.'
+		: `Projection of the ${sel.length}D feature space. Ellipses: 1σ, 2σ, 3σ of the 2D marginals; background: decision regions of the 2D marginals (the ${sel.length}D classifier can separate more).`;
 }
 
 function updateStats() {
-	const f = v => v.toExponential(2);
-	let html = '<tr><th></th><th>n</th><th>μ̂ = [r, g]</th><th>Ĉ</th></tr>';
+	const f = v => v.toExponential(2), fx = sel[axX], fy = sel[axY];
+	let html = `<tr><th></th><th>n</th><th>μ̂ (${FNAMES[fx]}, ${FNAMES[fy]})</th><th>Ĉ (plotted)</th></tr>`;
 	classes.forEach((c, k) => {
-		const m = c.model;
+		const m = c.model && marginal(c.model);
 		html += `<tr><td><span class="sw" style="background:${rgb(COLORS[k])}"></span> ${k + 1}</td><td>${c.n}</td>`
 			+ (m ? `<td>[${m.mr.toFixed(3)}, ${m.mg.toFixed(3)}]</td><td><span class="mat"><span>${f(m.a)}</span><span>${f(m.b)}</span><span>${f(m.b)}</span><span>${f(m.d)}</span></span></td>`
-				: '<td colspan="2" class="small">needs ≥ 3 points</td>') + '</tr>';
+				: `<td colspan="2" class="small">needs ≥ ${Math.max(3, sel.length + 1)} points</td>`) + '</tr>';
 	});
 	$('stats').innerHTML = html;
 }
@@ -573,7 +904,7 @@ function plotPoint(x, y) {
 function setManual() { autoView = false; $('zoom').checked = false; }
 function zoomAt(r, g, f) {
 	const span = pv.span * f;
-	if (span < 1e-4 || span > 3) return;
+	if (span < 1e-4 || span > 10) return;
 	pv = {r0: r - (r - pv.r0) * f, g0: g - (g - pv.g0) * f, span};
 }
 plot.addEventListener('wheel', e => {
@@ -614,6 +945,7 @@ const endPlotPointer = e => touches.delete(e.pointerId);
 plot.addEventListener('pointerup', endPlotPointer);
 plot.addEventListener('pointercancel', endPlotPointer);
 plot.addEventListener('dblclick', () => { autoView = true; $('zoom').checked = true; schedulePlot(); });
+$('zoom').onchange = e => { autoView = e.target.checked; plotDirty = true; };
 
 // ---------- main loop ----------
 function drawView(now) {
@@ -651,20 +983,28 @@ function tick(now) {
 	let fresh = false;
 	if (source && ((source === video && !frozen) || needGrab)) {
 		fresh = grab();
-		if (fresh) needGrab = false;
+		if (fresh) { needGrab = false; ovDirty = true; }
 	}
 	if (modelDirty) { updateModels(); modelDirty = false; ovDirty = true; plotDirty = true; updateCounts(); }
-	if (frame && (fresh || ovDirty)) { classify(); ovDirty = false; }
+	if (frame && F && ovDirty) {
+		classify(); ovDirty = false;
+		fpsN++;
+		if (now - fpsT > 1000) {
+			$('fps').textContent = source === video ? `${Math.round(fpsN * 1000 / (now - fpsT))} fps` : '';
+			fpsT = now; fpsN = 0;
+		}
+	}
 	if (frame) drawView(now);
 	if (now - lastQuery > 150 && query && frame) {
 		lastQuery = now; updateQuery();
 		if (plotDirty) updateStats();
 		drawPlot(plotDirty); plotDirty = false; lastPlot = now;
-	}
-	else if (plotDirty && now - lastPlot > 120) { drawPlot(true); updateStats(); plotDirty = false; lastPlot = now; }
+	} else if (plotDirty && now - lastPlot > 120) { drawPlot(true); updateStats(); plotDirty = false; lastPlot = now; }
 }
 
 buildClassUI();
+buildFeatureUI();
+updateSelection();
 updateStats();
 requestAnimationFrame(tick);
 </script>
